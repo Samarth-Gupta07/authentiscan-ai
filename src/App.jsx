@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import "./index.css";
 
-// Change this to your LAN IP (e.g. "http://192.168.1.10:8000") or ngrok URL when testing remotely
 const API_BASE_URL =
   import.meta.env.VITE_API_URL || "http://127.0.0.1:8000";
 
@@ -13,39 +12,36 @@ function App() {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
 
-  // DOCUMENT
+  // DOCUMENT STATE
   const [selectedFile, setSelectedFile] = useState(null);
   const [preview, setPreview] = useState(null);
+
+  // FACE / LIVE FRAME STATE (usable right alongside document upload)
+  const videoRef = useRef(null);
+  const streamRef = useRef(null);
+  const [cameraActive, setCameraActive] = useState(false);
+  const [cameraFacing, setCameraFacing] = useState("user");
+  const [cameraError, setCameraError] = useState("");
+  const [faceImage, setFaceImage] = useState(null);
+  const [faceBlob, setFaceBlob] = useState(null);
+  const [faceSource, setFaceSource] = useState(null);
+
+  // VERIFICATION REQUEST & RESULT STATE
   const [analyzing, setAnalyzing] = useState(false);
   const [apiError, setApiError] = useState("");
   const [result, setResult] = useState(null);
 
-  // CAMERA
-  const videoRef = useRef(null);
-  const streamRef = useRef(null);
-
-  const [cameraActive, setCameraActive] = useState(false);
-  const [cameraFacing, setCameraFacing] = useState("user");
-  const [cameraError, setCameraError] = useState("");
-
-  // FACE (stored as both preview URL and File/Blob so it can be attached as live_frame)
-  const [faceImage, setFaceImage] = useState(null);
-  const [faceBlob, setFaceBlob] = useState(null);
-  const [faceSource, setFaceSource] = useState(null);
-  const [faceScanning, setFaceScanning] = useState(false);
-  const [faceResult, setFaceResult] = useState(null);
-
-  // DYNAMIC HISTORY (seeded with initial examples + appends live API runs)
+  // DYNAMIC HISTORY
   const [historyList, setHistoryList] = useState([
     {
-      document: "Passport Sample #01",
+      document: "X1234567",
       type: "Passport",
       date: "04 Sep 2026",
       riskScore: "4.2%",
       status: "PASSED",
     },
     {
-      document: "Tampered Passport #02",
+      document: "X1234567 (Tampered)",
       type: "Passport",
       date: "03 Sep 2026",
       riskScore: "95.0%",
@@ -53,8 +49,7 @@ function App() {
     },
   ]);
 
-  // ================= LOGIN =================
-
+  // ================= AUTH =================
   const handleLogin = (e) => {
     e.preventDefault();
     if (!email || !password) {
@@ -63,8 +58,6 @@ function App() {
     }
     setIsLoggedIn(true);
   };
-
-  // ================= SIGNUP =================
 
   const handleSignup = (e) => {
     e.preventDefault();
@@ -77,10 +70,9 @@ function App() {
     setIsLoggedIn(true);
   };
 
-  // ================= DOCUMENT =================
-
+  // ================= DOCUMENT HANDLERS =================
   const handleFileChange = (event) => {
-    const file = event.target.files[0];
+    const file = event.target.files?.[0];
     if (!file) return;
 
     if (file.size > 10 * 1024 * 1024) {
@@ -99,12 +91,117 @@ function App() {
     }
   };
 
-  const analyzeDocument = async () => {
-    if (!selectedFile) {
-      alert("Please select a document first.");
+  // ================= CAMERA & FACE HANDLERS =================
+  const stopCamera = () => {
+    if (streamRef.current) {
+      streamRef.current.getTracks().forEach((track) => track.stop());
+      streamRef.current = null;
+    }
+    if (videoRef.current) {
+      videoRef.current.srcObject = null;
+    }
+    setCameraActive(false);
+  };
+
+  const startCamera = async (facing = cameraFacing) => {
+    try {
+      setCameraError("");
+      if (streamRef.current) {
+        streamRef.current.getTracks().forEach((track) => track.stop());
+      }
+
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: {
+          facingMode: { ideal: facing },
+          width: { ideal: 1280 },
+          height: { ideal: 720 },
+        },
+        audio: false,
+      });
+
+      streamRef.current = stream;
+      setCameraFacing(facing);
+      setCameraActive(true);
+    } catch (error) {
+      console.error(error);
+      setCameraActive(false);
+      setCameraError(
+        "Camera access failed. Allow camera permission or upload a face image instead."
+      );
+    }
+  };
+
+  // Attach MediaStream to <video> once rendered
+  useEffect(() => {
+    if (cameraActive && videoRef.current && streamRef.current) {
+      videoRef.current.srcObject = streamRef.current;
+      videoRef.current.play().catch(() => {});
+    }
+  }, [cameraActive]);
+
+  const switchCamera = async () => {
+    const nextFacing = cameraFacing === "user" ? "environment" : "user";
+    await startCamera(nextFacing);
+  };
+
+  const captureFace = () => {
+    if (!videoRef.current) return;
+    const video = videoRef.current;
+    const canvas = document.createElement("canvas");
+    canvas.width = video.videoWidth || 1280;
+    canvas.height = video.videoHeight || 720;
+
+    const ctx = canvas.getContext("2d");
+    ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+
+    setFaceImage(canvas.toDataURL("image/jpeg", 0.9));
+    canvas.toBlob(
+      (blob) => {
+        if (blob) setFaceBlob(blob);
+      },
+      "image/jpeg",
+      0.9
+    );
+
+    setFaceSource("camera");
+    stopCamera();
+  };
+
+  const handleFaceUpload = (event) => {
+    const file = event.target.files?.[0];
+    if (!file) return;
+
+    if (!file.type.startsWith("image/")) {
+      alert("Please upload a JPG, JPEG, or PNG image.");
+      return;
+    }
+    if (file.size > 10 * 1024 * 1024) {
+      alert("Image size should be less than 10 MB.");
       return;
     }
 
+    stopCamera();
+    setFaceImage(URL.createObjectURL(file));
+    setFaceBlob(file);
+    setFaceSource("upload");
+  };
+
+  const resetFace = () => {
+    stopCamera();
+    setFaceImage(null);
+    setFaceBlob(null);
+    setFaceSource(null);
+    setCameraError("");
+  };
+
+  // ================= COMBINED VERIFICATION CALL =================
+  const runCombinedVerification = async () => {
+    if (!selectedFile) {
+      alert("Please upload a document first.");
+      return;
+    }
+
+    stopCamera();
     setAnalyzing(true);
     setResult(null);
     setApiError("");
@@ -113,7 +210,6 @@ function App() {
       const formData = new FormData();
       formData.append("document_image", selectedFile);
 
-      // Attach captured/uploaded face frame if available
       if (faceBlob) {
         formData.append("live_frame", faceBlob, "live_frame.jpg");
       }
@@ -134,7 +230,6 @@ function App() {
       const data = await response.json();
       setResult(data);
 
-      // Append to Verification History
       const today = new Date().toLocaleDateString("en-GB", {
         day: "2-digit",
         month: "short",
@@ -157,217 +252,30 @@ function App() {
       console.error("Verification API error:", error);
       setApiError(
         error.message ||
-          "Failed to connect to NexusMind Backend. Check that FastAPI is running on port 8000."
+          "Failed to reach NexusMind Backend. Ensure FastAPI is running on port 8000."
       );
     } finally {
       setAnalyzing(false);
     }
   };
 
-  const resetUpload = () => {
+  const resetAll = () => {
     setSelectedFile(null);
     setPreview(null);
+    resetFace();
     setResult(null);
     setApiError("");
     setAnalyzing(false);
   };
 
-  // ================= CAMERA =================
-
-  const stopCamera = () => {
-    if (streamRef.current) {
-      streamRef.current.getTracks().forEach((track) => track.stop());
-      streamRef.current = null;
-    }
-    if (videoRef.current) {
-      videoRef.current.srcObject = null;
-    }
-    setCameraActive(false);
-  };
-
-  const startCamera = async (facing = cameraFacing) => {
-    try {
-      setCameraError("");
-
-      if (streamRef.current) {
-        streamRef.current.getTracks().forEach((track) => track.stop());
-      }
-
-      const stream = await navigator.mediaDevices.getUserMedia({
-        video: {
-          facingMode: { ideal: facing },
-          width: { ideal: 1280 },
-          height: { ideal: 720 },
-        },
-        audio: false,
-      });
-
-      streamRef.current = stream;
-
-      if (videoRef.current) {
-        videoRef.current.srcObject = stream;
-        await videoRef.current.play();
-      }
-
-      setCameraFacing(facing);
-      setCameraActive(true);
-    } catch (error) {
-      console.error(error);
-      setCameraActive(false);
-      setCameraError(
-        "Camera access failed. Please allow camera permission and try again."
-      );
-    }
-  };
-
-  const switchCamera = async () => {
-    const newFacing = cameraFacing === "user" ? "environment" : "user";
-    await startCamera(newFacing);
-  };
-
-  // ================= CAPTURE CAMERA =================
-
-  const captureFace = () => {
-    if (!videoRef.current) return;
-
-    const video = videoRef.current;
-    const canvas = document.createElement("canvas");
-    canvas.width = video.videoWidth || 1280;
-    canvas.height = video.videoHeight || 720;
-
-    const context = canvas.getContext("2d");
-    context.drawImage(video, 0, 0, canvas.width, canvas.height);
-
-    const imageData = canvas.toDataURL("image/jpeg", 0.9);
-    setFaceImage(imageData);
-
-    canvas.toBlob(
-      (blob) => {
-        if (blob) setFaceBlob(blob);
-      },
-      "image/jpeg",
-      0.9
-    );
-
-    setFaceSource("camera");
-    stopCamera();
-    setFaceResult(null);
-  };
-
-  // ================= UPLOAD FACE =================
-
-  const handleFaceUpload = (event) => {
-    const file = event.target.files[0];
-    if (!file) return;
-
-    if (!file.type.startsWith("image/")) {
-      alert("Please upload a JPG, JPEG or PNG image.");
-      return;
-    }
-
-    if (file.size > 10 * 1024 * 1024) {
-      alert("Image size should be less than 10 MB.");
-      return;
-    }
-
-    stopCamera();
-    const imageUrl = URL.createObjectURL(file);
-
-    setFaceImage(imageUrl);
-    setFaceBlob(file);
-    setFaceSource("upload");
-    setFaceResult(null);
-  };
-
-  // ================= FACE SCAN =================
-
-  const verifyFace = async () => {
-    if (!faceImage || !faceBlob) {
-      alert("Please capture or upload a face image first.");
-      return;
-    }
-
-    // If a document is already selected, run full multimodal verification against /api/v1/verify
-    if (selectedFile) {
-      setFaceScanning(true);
-      setFaceResult(null);
-
-      try {
-        const formData = new FormData();
-        formData.append("document_image", selectedFile);
-        formData.append("live_frame", faceBlob, "live_frame.jpg");
-
-        const response = await fetch(`${API_BASE_URL}/api/v1/verify`, {
-          method: "POST",
-          headers: {
-            "ngrok-skip-browser-warning": "true",
-          },
-          body: formData,
-        });
-
-        if (!response.ok) {
-          throw new Error(`Backend error (${response.status})`);
-        }
-
-        const data = await response.json();
-        setResult(data);
-
-        const isMatch = data.biometrics?.is_live_match ?? true;
-        const conf = ((data.biometrics?.confidence_score ?? 0.98) * 100).toFixed(1);
-
-        setFaceResult({
-          status: isMatch ? "FACE MATCHED" : "BIOMETRIC MISMATCH",
-          confidence: `${conf}%`,
-          message:
-            data.evidence_chain ||
-            "Biometric frame analyzed alongside uploaded identity document.",
-        });
-      } catch (err) {
-        setCameraError(err.message || "Biometric verification request failed.");
-      } finally {
-        setFaceScanning(false);
-      }
-      return;
-    }
-
-    // Fallback when only face image is captured before uploading a document
-    setFaceScanning(true);
-    setFaceResult(null);
-
-    setTimeout(() => {
-      setFaceScanning(false);
-      setFaceResult({
-        status: "LIVE FRAME CAPTURED",
-        confidence: "Ready",
-        message:
-          "Live frame is staged and will be sent automatically as live_frame when you verify a document.",
-      });
-    }, 800);
-  };
-
-  const resetFace = () => {
-    stopCamera();
-    setFaceImage(null);
-    setFaceBlob(null);
-    setFaceSource(null);
-    setFaceResult(null);
-    setFaceScanning(false);
-    setCameraError("");
-  };
-
   useEffect(() => {
-    if (activePage !== "face") {
+    if (activePage !== "verify" && activePage !== "face") {
       stopCamera();
     }
-    return () => {
-      if (activePage !== "face") {
-        stopCamera();
-      }
-    };
+    return () => stopCamera();
   }, [activePage]);
 
-  // ================= AUTH PAGE =================
-
+  // ================= AUTH SCREEN =================
   if (!isLoggedIn) {
     return (
       <div className="auth-page">
@@ -452,7 +360,15 @@ function App() {
     Math.max(0, Number(result?.risk_score ?? 0))
   );
 
-  // ================= MAIN APP =================
+  // Extract optional fields if backend schema includes them
+  const ext = result?.extracted_data || {};
+  const mrz = ext.mrz_validation || {};
+  const extractedDob =
+    ext.dob || ext.date_of_birth || mrz.date_of_birth || mrz.dob || "Not in payload";
+  const extractedExpiry =
+    ext.expiry_date || mrz.expiry_date || "Not in payload";
+  const extractedNationality =
+    ext.nationality || mrz.nationality || "Not in payload";
 
   return (
     <div className="app">
@@ -482,15 +398,7 @@ function App() {
             onClick={() => setActivePage("verify")}
           >
             <span>◈</span>
-            Verify Document
-          </button>
-
-          <button
-            className={activePage === "face" ? "nav-item active" : "nav-item"}
-            onClick={() => setActivePage("face")}
-          >
-            <span>👤</span>
-            Face Verification
+            Verify (Doc + Face)
           </button>
 
           <button
@@ -534,12 +442,10 @@ function App() {
               {activePage === "dashboard"
                 ? "Dashboard"
                 : activePage === "verify"
-                ? "Verify Document"
-                : activePage === "face"
-                ? "Face Verification"
+                ? "Unified Document & Face Verification"
                 : "Verification History"}
             </h1>
-            <p>AI-powered identity, MRZ checksum & pixel forensics screening</p>
+            <p>MRZ checksums, pixel forensics, biometric matching & XAI audit</p>
           </div>
 
           <div className="profile">
@@ -558,19 +464,20 @@ function App() {
               <div>
                 <span className="badge">NEXUSMIND AI GATEWAY</span>
                 <h2>
-                  Secure verification,
+                  Unified document & face screening,
                   <br />
-                  powered by Explainable AI.
+                  with Explainable AI.
                 </h2>
                 <p>
-                  Detect tampered documents using ICAO MRZ Math Traps, Error
-                  Level Analysis, and SHA-256 audit logging.
+                  Verify identity documents alongside a live camera or selfie
+                  capture in one step, backed by ICAO MRZ math traps, ELA pixel
+                  forensics, and SHA-256 audit hashes.
                 </p>
                 <button
                   className="primary-btn"
                   onClick={() => setActivePage("verify")}
                 >
-                  Start Verification →
+                  Start Doc + Face Verification →
                 </button>
               </div>
 
@@ -594,7 +501,7 @@ function App() {
               <div className="stat-card">
                 <div className="stat-icon green">✓</div>
                 <div>
-                  <p>Passed Documents</p>
+                  <p>Passed Checks</p>
                   <h3>
                     {1086 +
                       historyList.filter((h) => h.status === "PASSED").length}
@@ -606,7 +513,7 @@ function App() {
               <div className="stat-card">
                 <div className="stat-icon orange">!</div>
                 <div>
-                  <p>Flagged Documents</p>
+                  <p>Flagged Checks</p>
                   <h3>
                     {160 +
                       historyList.filter((h) => h.status !== "PASSED").length}
@@ -618,59 +525,27 @@ function App() {
               <div className="stat-card">
                 <div className="stat-icon purple">AI</div>
                 <div>
-                  <p>Forensic Engines</p>
-                  <h3>4 Active</h3>
-                  <span className="positive">OCR • MRZ • ELA • SHA-256</span>
+                  <p>Verification Modes</p>
+                  <h3>Doc + Face</h3>
+                  <span className="positive">Single POST /verify</span>
                 </div>
-              </div>
-            </div>
-
-            <div className="section-header">
-              <div>
-                <h2>Quick Verification</h2>
-                <p>Choose a verification method to continue</p>
-              </div>
-            </div>
-
-            <div className="verification-grid">
-              <div className="verification-card">
-                <div className="card-icon">📄</div>
-                <h3>Document Verification</h3>
-                <p>
-                  Upload passport or ID scans for MRZ checksum validation,
-                  pixel forensics, and XAI evidence chain analysis.
-                </p>
-                <button onClick={() => setActivePage("verify")}>
-                  Upload Document →
-                </button>
-              </div>
-
-              <div className="verification-card">
-                <div className="card-icon">👤</div>
-                <h3>Face Verification</h3>
-                <p>
-                  Capture a live webcam frame or upload a selfie to attach as{" "}
-                  <code>live_frame</code> during document screening.
-                </p>
-                <button onClick={() => setActivePage("face")}>
-                  Start Face Check →
-                </button>
               </div>
             </div>
           </section>
         )}
 
-        {/* ================= DOCUMENT ================= */}
+        {/* ================= UNIFIED DOC + FACE VERIFICATION ================= */}
         {activePage === "verify" && (
           <section className="content">
             <div className="upload-container">
               <div className="upload-header">
-                <span className="badge">DOCUMENT ANALYSIS</span>
-                <h2>Upload your document</h2>
+                <span className="badge">MULTIMODAL VERIFICATION</span>
+                <h2>Document Upload & Live Face Check</h2>
                 <p>
-                  Dispatches <code>document_image</code> to{" "}
-                  <code>{API_BASE_URL}/api/v1/verify</code> for MRZ, ELA
-                  forensics, and XAI evaluation.
+                  Attach your document (<code>document_image</code>) and
+                  optionally capture or upload a face image (
+                  <code>live_frame</code>), then run both together against{" "}
+                  <code>{API_BASE_URL}/api/v1/verify</code>.
                 </p>
               </div>
 
@@ -680,120 +555,377 @@ function App() {
                 </div>
               )}
 
-              {!selectedFile && !analyzing && (
-                <div className="upload-box">
-                  <div className="upload-icon">↑</div>
-                  <h3>Drag & drop your document</h3>
-                  <p>or click below to browse files</p>
-
-                  <label className="upload-btn">
-                    Choose File
-                    <input
-                      type="file"
-                      hidden
-                      accept=".jpg,.jpeg,.png,.pdf"
-                      onChange={handleFileChange}
-                    />
-                  </label>
-
-                  <small>
-                    Supported formats: JPG, PNG, PDF • Max 10 MB
-                    {faceBlob ? " • Live face frame staged ✓" : ""}
-                  </small>
-                </div>
-              )}
-
-              {selectedFile && !analyzing && !result && (
-                <div
-                  className="selected-document"
-                  style={{
-                    display: "flex",
-                    gap: "24px",
-                    alignItems: "center",
-                    padding: "24px",
-                    border: "1px solid #eaecf0",
-                    borderRadius: "14px",
-                    background: "#f9fafb",
-                  }}
-                >
+              {!analyzing && !result && (
+                <>
+                  {/* SIDE-BY-SIDE DOCUMENT + FACE INPUTS */}
                   <div
-                    className="document-preview"
                     style={{
-                      width: "220px",
-                      height: "160px",
-                      borderRadius: "10px",
-                      overflow: "hidden",
-                      background: "#eef2f6",
-                      display: "flex",
-                      alignItems: "center",
-                      justifyContent: "center",
+                      display: "grid",
+                      gridTemplateColumns:
+                        "repeat(auto-fit, minmax(320px, 1fr))",
+                      gap: "20px",
+                      marginBottom: "24px",
                     }}
                   >
-                    {preview ? (
-                      <img
-                        src={preview}
-                        alt="Document Preview"
-                        style={{
-                          width: "100%",
-                          height: "100%",
-                          objectFit: "cover",
-                        }}
-                      />
-                    ) : (
-                      <div style={{ fontSize: "40px" }}>📄</div>
-                    )}
-                  </div>
-
-                  <div className="document-details" style={{ flex: 1 }}>
-                    <span className="badge">SELECTED DOCUMENT</span>
-                    <h3 style={{ margin: "10px 0 6px" }}>{selectedFile.name}</h3>
-                    <p style={{ color: "#667085", fontSize: "13px" }}>
-                      File size:{" "}
-                      {(selectedFile.size / 1024 / 1024).toFixed(2)} MB
-                      {faceBlob ? " • Live face frame attached" : ""}
-                    </p>
-
+                    {/* LEFT: DOCUMENT UPLOAD */}
                     <div
-                      className="document-actions"
                       style={{
-                        display: "flex",
-                        gap: "12px",
-                        marginTop: "18px",
-                        alignItems: "center",
+                        border: "1px solid #eaecf0",
+                        borderRadius: "14px",
+                        padding: "20px",
+                        background: "#fcfcfd",
                       }}
                     >
-                      <label
-                        className="upload-btn"
-                        style={{ background: "#475467" }}
-                      >
-                        Change File
-                        <input
-                          type="file"
-                          hidden
-                          accept=".jpg,.jpeg,.png,.pdf"
-                          onChange={handleFileChange}
-                        />
-                      </label>
-
-                      <button
-                        className="primary-btn"
+                      <span className="badge">STEP 1 • DOCUMENT</span>
+                      <h3 style={{ margin: "10px 0 6px" }}>
+                        Identity Document
+                      </h3>
+                      <p
                         style={{
-                          marginTop: 0,
-                          background: "#2563eb",
-                          color: "white",
+                          fontSize: "12px",
+                          color: "#667085",
+                          marginBottom: "14px",
                         }}
-                        onClick={analyzeDocument}
                       >
-                        Analyze Document →
-                      </button>
+                        Upload passport or ID image/PDF (max 10 MB).
+                      </p>
+
+                      {!selectedFile ? (
+                        <div
+                          className="upload-box"
+                          style={{ minHeight: "220px", padding: "20px" }}
+                        >
+                          <div className="upload-icon">↑</div>
+                          <h4 style={{ marginTop: "10px" }}>
+                            Select Document File
+                          </h4>
+                          <label
+                            className="upload-btn"
+                            style={{ marginTop: "12px" }}
+                          >
+                            Choose Document
+                            <input
+                              type="file"
+                              hidden
+                              accept=".jpg,.jpeg,.png,.pdf"
+                              onChange={handleFileChange}
+                            />
+                          </label>
+                        </div>
+                      ) : (
+                        <div>
+                          {preview ? (
+                            <img
+                              src={preview}
+                              alt="Document Preview"
+                              style={{
+                                width: "100%",
+                                maxHeight: "190px",
+                                objectFit: "contain",
+                                borderRadius: "10px",
+                                background: "#eef2f6",
+                                marginBottom: "12px",
+                              }}
+                            />
+                          ) : (
+                            <div
+                              style={{
+                                padding: "24px",
+                                background: "#eef2f6",
+                                borderRadius: "10px",
+                                textAlign: "center",
+                                marginBottom: "12px",
+                              }}
+                            >
+                              📄 {selectedFile.name}
+                            </div>
+                          )}
+
+                          <div
+                            style={{
+                              display: "flex",
+                              justifyContent: "space-between",
+                              alignItems: "center",
+                              gap: "10px",
+                              flexWrap: "wrap",
+                            }}
+                          >
+                            <span
+                              style={{
+                                fontSize: "12px",
+                                fontWeight: 600,
+                                wordBreak: "break-all",
+                              }}
+                            >
+                              {selectedFile.name}
+                            </span>
+                            <label
+                              className="upload-btn"
+                              style={{
+                                background: "#475467",
+                                padding: "7px 12px",
+                                fontSize: "12px",
+                              }}
+                            >
+                              Replace
+                              <input
+                                type="file"
+                                hidden
+                                accept=".jpg,.jpeg,.png,.pdf"
+                                onChange={handleFileChange}
+                              />
+                            </label>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+
+                    {/* RIGHT: FACE VERIFICATION (LIVE CAMERA OR UPLOAD) */}
+                    <div
+                      style={{
+                        border: "1px solid #eaecf0",
+                        borderRadius: "14px",
+                        padding: "20px",
+                        background: "#fcfcfd",
+                      }}
+                    >
+                      <span className="badge">STEP 2 • FACE / BIOMETRIC</span>
+                      <h3 style={{ margin: "10px 0 6px" }}>
+                        Face Capture or Selfie
+                      </h3>
+                      <p
+                        style={{
+                          fontSize: "12px",
+                          color: "#667085",
+                          marginBottom: "14px",
+                        }}
+                      >
+                        Capture live camera frame or upload a face photo to send
+                        as <code>live_frame</code>.
+                      </p>
+
+                      {cameraError && (
+                        <div
+                          className="camera-error"
+                          style={{ marginBottom: "12px" }}
+                        >
+                          ⚠️ {cameraError}
+                        </div>
+                      )}
+
+                      {cameraActive && !faceImage && (
+                        <div>
+                          <div
+                            style={{
+                              position: "relative",
+                              borderRadius: "10px",
+                              overflow: "hidden",
+                              background: "#101828",
+                              height: "190px",
+                              marginBottom: "12px",
+                            }}
+                          >
+                            <video
+                              ref={videoRef}
+                              autoPlay
+                              playsInline
+                              muted
+                              style={{
+                                width: "100%",
+                                height: "100%",
+                                objectFit: "cover",
+                              }}
+                            />
+                          </div>
+
+                          <div
+                            style={{
+                              display: "flex",
+                              gap: "8px",
+                              flexWrap: "wrap",
+                            }}
+                          >
+                            <button
+                              type="button"
+                              className="upload-btn"
+                              style={{
+                                background: "#475467",
+                                padding: "8px 12px",
+                                fontSize: "12px",
+                              }}
+                              onClick={switchCamera}
+                            >
+                              🔄{" "}
+                              {cameraFacing === "user"
+                                ? "Use Back Cam"
+                                : "Use Front Cam"}
+                            </button>
+
+                            <button
+                              type="button"
+                              className="upload-btn"
+                              style={{
+                                padding: "8px 12px",
+                                fontSize: "12px",
+                              }}
+                              onClick={captureFace}
+                            >
+                              📸 Capture Frame
+                            </button>
+
+                            <button
+                              type="button"
+                              className="upload-btn"
+                              style={{
+                                background: "#b42318",
+                                padding: "8px 12px",
+                                fontSize: "12px",
+                              }}
+                              onClick={stopCamera}
+                            >
+                              Cancel
+                            </button>
+                          </div>
+                        </div>
+                      )}
+
+                      {!cameraActive && !faceImage && (
+                        <div
+                          className="upload-box"
+                          style={{ minHeight: "220px", padding: "20px" }}
+                        >
+                          <div className="upload-icon">👤</div>
+                          <h4 style={{ marginTop: "10px" }}>
+                            Add Live or Uploaded Face
+                          </h4>
+                          <div
+                            style={{
+                              display: "flex",
+                              gap: "10px",
+                              marginTop: "12px",
+                              flexWrap: "wrap",
+                              justifyContent: "center",
+                            }}
+                          >
+                            <button
+                              type="button"
+                              className="upload-btn"
+                              onClick={() => startCamera("user")}
+                            >
+                              📷 Start Camera
+                            </button>
+
+                            <label
+                              className="upload-btn"
+                              style={{ background: "#475467" }}
+                            >
+                              🖼️ Upload Face
+                              <input
+                                type="file"
+                                hidden
+                                accept=".jpg,.jpeg,.png"
+                                onChange={handleFaceUpload}
+                              />
+                            </label>
+                          </div>
+                        </div>
+                      )}
+
+                      {faceImage && (
+                        <div>
+                          <img
+                            src={faceImage}
+                            alt="Captured Face"
+                            style={{
+                              width: "100%",
+                              maxHeight: "190px",
+                              objectFit: "contain",
+                              borderRadius: "10px",
+                              background: "#eef2f6",
+                              marginBottom: "12px",
+                            }}
+                          />
+
+                          <div
+                            style={{
+                              display: "flex",
+                              justifyContent: "space-between",
+                              alignItems: "center",
+                              gap: "10px",
+                              flexWrap: "wrap",
+                            }}
+                          >
+                            <span
+                              style={{
+                                fontSize: "12px",
+                                fontWeight: 600,
+                                color: "#027a48",
+                              }}
+                            >
+                              ✓{" "}
+                              {faceSource === "camera"
+                                ? "Live camera frame ready"
+                                : "Uploaded face ready"}
+                            </span>
+                            <button
+                              type="button"
+                              className="upload-btn"
+                              style={{
+                                background: "#475467",
+                                padding: "7px 12px",
+                                fontSize: "12px",
+                              }}
+                              onClick={resetFace}
+                            >
+                              Remove / Retake
+                            </button>
+                          </div>
+                        </div>
+                      )}
                     </div>
                   </div>
-                </div>
+
+                  {/* SINGLE COMBINED SUBMIT BAR */}
+                  <div
+                    style={{
+                      display: "flex",
+                      justifyContent: "space-between",
+                      alignItems: "center",
+                      padding: "16px 20px",
+                      borderRadius: "12px",
+                      background: "#f8fafc",
+                      border: "1px solid #eaecf0",
+                      gap: "12px",
+                      flexWrap: "wrap",
+                    }}
+                  >
+                    <div style={{ fontSize: "12px", color: "#475467" }}>
+                      <strong>Ready to submit:</strong>{" "}
+                      {selectedFile ? selectedFile.name : "No document yet"} •{" "}
+                      <strong>Biometric frame:</strong>{" "}
+                      {faceBlob ? "Attached ✓" : "Optional (not attached)"}
+                    </div>
+
+                    <button
+                      type="button"
+                      className="primary-btn"
+                      disabled={!selectedFile}
+                      style={{
+                        marginTop: 0,
+                        background: selectedFile ? "#2563eb" : "#98a2b3",
+                        color: "white",
+                        cursor: selectedFile ? "pointer" : "not-allowed",
+                      }}
+                      onClick={runCombinedVerification}
+                    >
+                      Run Full Verification (Doc + Face) →
+                    </button>
+                  </div>
+                </>
               )}
 
               {analyzing && (
                 <div
-                  className="analysis-loading"
                   style={{
                     padding: "48px 20px",
                     textAlign: "center",
@@ -801,17 +933,18 @@ function App() {
                     borderRadius: "14px",
                   }}
                 >
-                  <h3>Running NexusMind Verification Pipeline...</h3>
+                  <h3>Running NexusMind Multimodal Pipeline...</h3>
                   <p style={{ color: "#667085", marginTop: "8px" }}>
-                    Executing RapidOCR, ICAO MRZ Checksums, Pixel Forensics &
-                    SHA-256 Audit Hashing.
+                    Extracting text & MRZ, validating checksums, running pixel
+                    forensics
+                    {faceBlob ? ", and matching live face frame" : ""}...
                   </p>
                 </div>
               )}
 
+              {/* ================= RESULT & XAI EVIDENCE ================= */}
               {result && (
                 <div
-                  className="result-card"
                   style={{
                     padding: "28px",
                     borderRadius: "16px",
@@ -836,7 +969,7 @@ function App() {
                           color: isPassed ? "#027a48" : "#b42318",
                         }}
                       >
-                        VERIFICATION RESULT • {result.session_id}
+                        VERIFICATION RESULT • {result.session_id || "SESSION"}
                       </span>
                       <h2
                         style={{
@@ -873,32 +1006,98 @@ function App() {
                     </div>
                   </div>
 
-                  {/* XAI EVIDENCE CHAIN */}
+                  {/* STRUCTURED XAI EVIDENCE BREAKDOWN */}
                   <div
                     style={{
                       marginTop: "18px",
-                      padding: "16px",
+                      padding: "18px",
                       background: "white",
                       borderRadius: "12px",
                       border: "1px solid #eaecf0",
                     }}
                   >
-                    <strong style={{ fontSize: "12px", color: "#344054" }}>
-                      XAI Evidence Chain
+                    <strong style={{ fontSize: "13px", color: "#172033" }}>
+                      Explainable AI (XAI) Evidence & Decision Signals
                     </strong>
+
+                    <div
+                      style={{
+                        marginTop: "12px",
+                        display: "grid",
+                        gridTemplateColumns:
+                          "repeat(auto-fit, minmax(210px, 1fr))",
+                        gap: "10px",
+                        fontSize: "12px",
+                      }}
+                    >
+                      <div
+                        style={{
+                          padding: "10px 12px",
+                          borderRadius: "8px",
+                          background: "#f8fafc",
+                        }}
+                      >
+                        <strong>1. MRZ & Checksums</strong>
+                        <p style={{ marginTop: "4px", color: "#475467" }}>
+                          {mrz.is_valid_checksum
+                            ? "ICAO checksums verified"
+                            : "Checksum mismatch / missing TD3 MRZ"}
+                        </p>
+                      </div>
+
+                      <div
+                        style={{
+                          padding: "10px 12px",
+                          borderRadius: "8px",
+                          background: "#f8fafc",
+                        }}
+                      >
+                        <strong>2. Pixel Forensics (ELA)</strong>
+                        <p style={{ marginTop: "4px", color: "#475467" }}>
+                          {result.forensics?.pixel_tamper_detected
+                            ? `Tamper signal flagged (ELA: ${
+                                result.forensics?.ela_anomaly_score ?? "N/A"
+                              })`
+                            : `No high-risk tamper detected (ELA: ${
+                                result.forensics?.ela_anomaly_score ?? "N/A"
+                              })`}
+                        </p>
+                      </div>
+
+                      <div
+                        style={{
+                          padding: "10px 12px",
+                          borderRadius: "8px",
+                          background: "#f8fafc",
+                        }}
+                      >
+                        <strong>3. Biometric Face Check</strong>
+                        <p style={{ marginTop: "4px", color: "#475467" }}>
+                          {faceBlob
+                            ? result.biometrics?.is_live_match
+                              ? `Matched (${(
+                                  (result.biometrics?.confidence_score ?? 0) *
+                                  100
+                                ).toFixed(0)}%)`
+                              : "Face mismatch / low confidence"
+                            : "No live_frame sent in this scan"}
+                        </p>
+                      </div>
+                    </div>
+
                     <p
                       style={{
-                        marginTop: "6px",
+                        marginTop: "12px",
                         fontSize: "13px",
                         lineHeight: "1.6",
                         color: "#172033",
                       }}
                     >
-                      {result.evidence_chain}
+                      <strong>Narrative Summary:</strong> {result.evidence_chain}
                     </p>
                   </div>
 
-                  {/* EXTRACTED DATA & FORENSICS GRID */}
+                  {/* EXTRACTED FIELDS + FORENSICS + AUDIT */}
                   <div
                     style={{
                       marginTop: "16px",
@@ -918,20 +1117,25 @@ function App() {
                       }}
                     >
                       <strong style={{ color: "#667085" }}>
-                        EXTRACTED IDENTITY
+                        EXTRACTED IDENTITY DETAILS
                       </strong>
                       <p style={{ marginTop: "6px" }}>
-                        <strong>Name:</strong>{" "}
-                        {result.extracted_data?.full_name || "N/A"}
+                        <strong>Full Name:</strong> {ext.full_name || "N/A"}
                       </p>
                       <p style={{ marginTop: "4px" }}>
-                        <strong>Doc Type:</strong>{" "}
-                        {result.extracted_data?.document_type || "N/A"}
+                        <strong>Document Type:</strong>{" "}
+                        {ext.document_type || "N/A"}
                       </p>
                       <p style={{ marginTop: "4px" }}>
-                        <strong>Doc No.:</strong>{" "}
-                        {result.extracted_data?.mrz_validation
-                          ?.document_number || "N/A"}
+                        <strong>Document No.:</strong>{" "}
+                        {mrz.document_number || "N/A"}
+                      </p>
+                      <p style={{ marginTop: "4px" }}>
+                        <strong>DOB:</strong> {extractedDob}
+                      </p>
+                      <p style={{ marginTop: "4px" }}>
+                        <strong>Expiry / Nationality:</strong> {extractedExpiry}{" "}
+                        • {extractedNationality}
                       </p>
                     </div>
 
@@ -945,50 +1149,21 @@ function App() {
                       }}
                     >
                       <strong style={{ color: "#667085" }}>
-                        MATH & PIXEL TRAPS
+                        FORENSIC & AUDIT FINGERPRINT
                       </strong>
                       <p style={{ marginTop: "6px" }}>
-                        <strong>MRZ Checksum:</strong>{" "}
-                        {result.extracted_data?.mrz_validation
-                          ?.is_valid_checksum
-                          ? "Valid ✓"
-                          : "Failed ✕"}
+                        <strong>MRZ Valid:</strong>{" "}
+                        {mrz.is_valid_checksum ? "Yes ✓" : "No ✕"}
                       </p>
                       <p style={{ marginTop: "4px" }}>
-                        <strong>Pixel Tampering:</strong>{" "}
+                        <strong>Pixel Tamper:</strong>{" "}
                         {result.forensics?.pixel_tamper_detected
                           ? "Detected ⚠️"
                           : "Clean ✓"}
                       </p>
-                      <p style={{ marginTop: "4px" }}>
-                        <strong>ELA Anomaly Score:</strong>{" "}
-                        {result.forensics?.ela_anomaly_score ?? "N/A"}
-                      </p>
-                    </div>
-
-                    <div
-                      style={{
-                        background: "white",
-                        padding: "14px",
-                        borderRadius: "12px",
-                        border: "1px solid #eaecf0",
-                        fontSize: "12px",
-                      }}
-                    >
-                      <strong style={{ color: "#667085" }}>
-                        BIOMETRICS & AUDIT TRAIL
-                      </strong>
-                      <p style={{ marginTop: "6px" }}>
-                        <strong>Live Match:</strong>{" "}
-                        {result.biometrics?.is_live_match ? "Matched ✓" : "No"} (
-                        {((result.biometrics?.confidence_score ?? 0) * 100).toFixed(
-                          0
-                        )}
-                        %)
-                      </p>
                       <p
                         style={{
-                          marginTop: "6px",
+                          marginTop: "8px",
                           wordBreak: "break-all",
                           fontFamily: "monospace",
                           fontSize: "11px",
@@ -1000,7 +1175,6 @@ function App() {
                     </div>
                   </div>
 
-                  {/* GRAD-CAM HEATMAP IF VALID DATA URL */}
                   {result.forensics?.gradcam_heatmap_base64 &&
                     result.forensics.gradcam_heatmap_base64.length > 40 && (
                       <div
@@ -1013,11 +1187,11 @@ function App() {
                         }}
                       >
                         <strong style={{ fontSize: "12px", color: "#344054" }}>
-                          Pixel Forensics / Grad-CAM Heatmap
+                          Grad-CAM / Forensics Heatmap
                         </strong>
                         <img
                           src={result.forensics.gradcam_heatmap_base64}
-                          alt="Grad-CAM Forensics Heatmap"
+                          alt="Forensics Heatmap"
                           style={{
                             marginTop: "10px",
                             maxHeight: "220px",
@@ -1029,235 +1203,14 @@ function App() {
                     )}
 
                   <button
+                    type="button"
                     className="new-verification-btn"
-                    onClick={resetUpload}
+                    onClick={resetAll}
                   >
-                    Verify Another Document
+                    Verify Another Document & Face
                   </button>
                 </div>
               )}
-
-              <div className="analysis-info">
-                <div>
-                  <span>✓</span>
-                  RapidOCR MRZ Extraction
-                </div>
-                <div>
-                  <span>✓</span>
-                  ICAO Checksum Math Trap
-                </div>
-                <div>
-                  <span>✓</span>
-                  ELA Pixel Tamper Detection
-                </div>
-                <div>
-                  <span>✓</span>
-                  SHA-256 Audit Ledger
-                </div>
-              </div>
-            </div>
-          </section>
-        )}
-
-        {/* ================= FACE VERIFICATION ================= */}
-        {activePage === "face" && (
-          <section className="content">
-            <div className="face-container">
-              <div className="upload-header">
-                <span className="badge">BIOMETRIC VERIFICATION</span>
-                <h2>Face Verification</h2>
-                <p>
-                  Capture a live camera frame or upload a face image to pair
-                  with your document check.
-                </p>
-              </div>
-
-              {cameraError && (
-                <div className="camera-error">⚠️ {cameraError}</div>
-              )}
-
-              {cameraActive && !faceImage && !faceScanning && (
-                <div className="camera-section">
-                  <div className="camera-preview">
-                    <video ref={videoRef} autoPlay playsInline muted />
-                    <div className="camera-overlay">
-                      <div className="face-guide">
-                        <div className="guide-corner top-left"></div>
-                        <div className="guide-corner top-right"></div>
-                        <div className="guide-corner bottom-left"></div>
-                        <div className="guide-corner bottom-right"></div>
-                      </div>
-                    </div>
-                  </div>
-
-                  <div className="camera-status">
-                    <span className="live-dot"></span>
-                    {cameraFacing === "user" ? "Front Camera" : "Back Camera"}
-                  </div>
-
-                  <div className="camera-actions">
-                    <button className="secondary-btn" onClick={switchCamera}>
-                      🔄 Switch Camera
-                    </button>
-                    <button className="primary-btn" onClick={captureFace}>
-                      📸 Capture & Continue
-                    </button>
-                  </div>
-                </div>
-              )}
-
-              {!cameraActive &&
-                !faceImage &&
-                !faceScanning &&
-                !faceResult && (
-                  <div className="face-options">
-                    <div className="face-option-card">
-                      <div className="option-icon">📷</div>
-                      <h3>Use Live Camera</h3>
-                      <p>
-                        Open your device camera and capture a live face image.
-                      </p>
-                      <button
-                        className="primary-btn"
-                        onClick={() => startCamera("user")}
-                      >
-                        Start Front Camera
-                      </button>
-                    </div>
-
-                    <div className="face-option-card">
-                      <div className="option-icon">🖼️</div>
-                      <h3>Upload Image</h3>
-                      <p>Upload a clear JPG, JPEG or PNG face image.</p>
-                      <label className="upload-btn">
-                        Upload Face Image
-                        <input
-                          type="file"
-                          hidden
-                          accept=".jpg,.jpeg,.png"
-                          onChange={handleFaceUpload}
-                        />
-                      </label>
-                    </div>
-                  </div>
-                )}
-
-              {faceImage && !faceScanning && !faceResult && (
-                <div className="face-preview-card">
-                  <div className="face-image-wrapper">
-                    <img src={faceImage} alt="Face Preview" />
-                    <div className="face-corner top-left"></div>
-                    <div className="face-corner top-right"></div>
-                    <div className="face-corner bottom-left"></div>
-                    <div className="face-corner bottom-right"></div>
-                  </div>
-
-                  <div className="face-details">
-                    <span className="file-label">
-                      {faceSource === "camera"
-                        ? "CAMERA CAPTURE READY"
-                        : "UPLOADED IMAGE READY"}
-                    </span>
-                    <h3>Face image ready</h3>
-                    <p>
-                      {selectedFile
-                        ? `Will verify against ${selectedFile.name} via /api/v1/verify.`
-                        : "Stage this frame, then upload a document in Verify Document."}
-                    </p>
-
-                    <div className="face-actions">
-                      <button className="secondary-btn" onClick={resetFace}>
-                        Retake / Change
-                      </button>
-                      <button className="primary-btn" onClick={verifyFace}>
-                        {selectedFile
-                          ? "Run Full Verification →"
-                          : "Stage Live Frame →"}
-                      </button>
-                    </div>
-                  </div>
-                </div>
-              )}
-
-              {faceScanning && (
-                <div className="face-scanning">
-                  <div className="scan-frame">
-                    <img src={faceImage} alt="Face Scanning" />
-                    <div className="scan-line"></div>
-                    <div className="face-corner top-left"></div>
-                    <div className="face-corner top-right"></div>
-                    <div className="face-corner bottom-left"></div>
-                    <div className="face-corner bottom-right"></div>
-                  </div>
-
-                  <div className="scanning-text">
-                    <div className="loader"></div>
-                    <h3>Analyzing facial features...</h3>
-                    <p>
-                      Sending live_frame to NexusMind Gateway for biometric
-                      matching.
-                    </p>
-                  </div>
-                </div>
-              )}
-
-              {faceResult && (
-                <div className="face-result-card">
-                  <div className="face-result-icon">✓</div>
-                  <div className="face-result-content">
-                    <span className="result-label">
-                      FACE VERIFICATION RESULT
-                    </span>
-                    <h2>{faceResult.status}</h2>
-                    <p>{faceResult.message}</p>
-
-                    <div className="face-confidence">
-                      <div className="confidence-number">
-                        {faceResult.confidence}
-                      </div>
-                      <div>
-                        <strong>Biometric Status</strong>
-                        <p>Ready for document & identity screening</p>
-                      </div>
-                    </div>
-
-                    <div style={{ display: "flex", gap: "10px" }}>
-                      <button
-                        className="new-verification-btn"
-                        onClick={() => setActivePage("verify")}
-                      >
-                        Go to Document Upload
-                      </button>
-                      <button
-                        className="new-verification-btn"
-                        style={{ background: "#475467" }}
-                        onClick={resetFace}
-                      >
-                        Retake Frame
-                      </button>
-                    </div>
-                  </div>
-                </div>
-              )}
-
-              <div className="face-features">
-                <div>
-                  <span>✓</span>
-                  WebRTC Camera Capture
-                </div>
-                <div>
-                  <span>✓</span>
-                  Live Frame Staging
-                </div>
-                <div>
-                  <span>✓</span>
-                  1:1 Identity Matching
-                </div>
-                <div>
-                  <span>✓</span>
-                  Biometric Confidence
-                </div>
-              </div>
             </div>
           </section>
         )}
