@@ -364,11 +364,11 @@ function App() {
   const ext = result?.extracted_data || {};
   const mrz = ext.mrz_validation || {};
   const extractedDob =
-    ext.dob || ext.date_of_birth || mrz.date_of_birth || mrz.dob || "Not in payload";
+    ext.dob || ext.date_of_birth || mrz.date_of_birth || mrz.dob || "Not Available";
   const extractedExpiry =
-    ext.expiry_date || mrz.expiry_date || "Not in payload";
+    ext.expiry_date || mrz.expiry_date || "Not Available";
   const extractedNationality =
-    ext.nationality || mrz.nationality || "Not in payload";
+    ext.nationality || mrz.nationality || "Not Available";
 
   return (
     <div className="app">
