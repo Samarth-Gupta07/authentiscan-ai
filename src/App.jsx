@@ -4,6 +4,23 @@ import "./index.css";
 const API_BASE_URL =
   import.meta.env.VITE_API_URL || "http://127.0.0.1:8000";
 
+const INITIAL_HISTORY = [
+  {
+    document: "X1234567",
+    type: "Passport",
+    date: "04 Sep 2026",
+    riskScore: "4.2%",
+    status: "PASSED",
+  },
+  {
+    document: "X1234567 (Tampered)",
+    type: "Passport",
+    date: "03 Sep 2026",
+    riskScore: "95.0%",
+    status: "FLAGGED",
+  },
+];
+
 function App() {
   const [isLoggedIn, setIsLoggedIn] = useState(false);
   const [showSignup, setShowSignup] = useState(false);
@@ -16,7 +33,7 @@ function App() {
   const [selectedFile, setSelectedFile] = useState(null);
   const [preview, setPreview] = useState(null);
 
-  // FACE / LIVE FRAME STATE (usable right alongside document upload)
+  // FACE / LIVE FRAME STATE
   const videoRef = useRef(null);
   const streamRef = useRef(null);
   const [cameraActive, setCameraActive] = useState(false);
@@ -32,22 +49,60 @@ function App() {
   const [result, setResult] = useState(null);
 
   // DYNAMIC HISTORY
-  const [historyList, setHistoryList] = useState([
-    {
-      document: "X1234567",
-      type: "Passport",
-      date: "04 Sep 2026",
-      riskScore: "4.2%",
-      status: "PASSED",
-    },
-    {
-      document: "X1234567 (Tampered)",
-      type: "Passport",
-      date: "03 Sep 2026",
-      riskScore: "95.0%",
-      status: "FLAGGED",
-    },
-  ]);
+  const [historyList, setHistoryList] = useState(INITIAL_HISTORY);
+
+  // Helper to safely replace blob object URLs without leaking memory
+  const updatePreviewUrl = (nextUrl) => {
+    setPreview((prevUrl) => {
+      if (prevUrl && prevUrl.startsWith("blob:")) {
+        URL.revokeObjectURL(prevUrl);
+      }
+      return nextUrl;
+    });
+  };
+
+  const updateFaceUrl = (nextUrl) => {
+    setFaceImage((prevUrl) => {
+      if (prevUrl && prevUrl.startsWith("blob:")) {
+        URL.revokeObjectURL(prevUrl);
+      }
+      return nextUrl;
+    });
+  };
+
+  // Fetch persisted SQLite history when logged in (if backend exposes /api/v1/history)
+  useEffect(() => {
+    if (!isLoggedIn) return;
+
+    let cancelled = false;
+    const loadHistory = async () => {
+      try {
+        const res = await fetch(`${API_BASE_URL}/api/v1/history`, {
+          headers: { "ngrok-skip-browser-warning": "true" },
+        });
+        if (!res.ok) return;
+        const rows = await res.json();
+        if (!cancelled && Array.isArray(rows) && rows.length > 0) {
+          setHistoryList(
+            rows.map((r) => ({
+              document: r.document_name || r.session_id || "Document",
+              type: r.document_type || "Document",
+              date: r.created_at || "Recent",
+              riskScore: `${Number(r.risk_score ?? 0).toFixed(1)}%`,
+              status: r.status || "FLAGGED",
+            }))
+          );
+        }
+      } catch {
+        // Keep local fallback history if backend /history is offline or not enabled
+      }
+    };
+
+    loadHistory();
+    return () => {
+      cancelled = true;
+    };
+  }, [isLoggedIn]);
 
   // ================= AUTH =================
   const handleLogin = (e) => {
@@ -85,9 +140,9 @@ function App() {
     setApiError("");
 
     if (file.type.startsWith("image/")) {
-      setPreview(URL.createObjectURL(file));
+      updatePreviewUrl(URL.createObjectURL(file));
     } else {
-      setPreview(null);
+      updatePreviewUrl(null);
     }
   };
 
@@ -154,7 +209,7 @@ function App() {
     const ctx = canvas.getContext("2d");
     ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
 
-    setFaceImage(canvas.toDataURL("image/jpeg", 0.9));
+    updateFaceUrl(canvas.toDataURL("image/jpeg", 0.9));
     canvas.toBlob(
       (blob) => {
         if (blob) setFaceBlob(blob);
@@ -181,14 +236,14 @@ function App() {
     }
 
     stopCamera();
-    setFaceImage(URL.createObjectURL(file));
+    updateFaceUrl(URL.createObjectURL(file));
     setFaceBlob(file);
     setFaceSource("upload");
   };
 
   const resetFace = () => {
     stopCamera();
-    setFaceImage(null);
+    updateFaceUrl(null);
     setFaceBlob(null);
     setFaceSource(null);
     setCameraError("");
@@ -261,7 +316,7 @@ function App() {
 
   const resetAll = () => {
     setSelectedFile(null);
-    setPreview(null);
+    updatePreviewUrl(null);
     resetFace();
     setResult(null);
     setApiError("");
@@ -269,7 +324,7 @@ function App() {
   };
 
   useEffect(() => {
-    if (activePage !== "verify" && activePage !== "face") {
+    if (activePage !== "verify") {
       stopCamera();
     }
     return () => stopCamera();
@@ -341,7 +396,7 @@ function App() {
 
           <div className="auth-switch">
             {showSignup ? "Already have an account?" : "Don't have an account?"}
-            <button onClick={() => setShowSignup(!showSignup)}>
+            <button type="button" onClick={() => setShowSignup(!showSignup)}>
               {showSignup ? "Login" : "Create Account"}
             </button>
           </div>
@@ -364,11 +419,25 @@ function App() {
   const ext = result?.extracted_data || {};
   const mrz = ext.mrz_validation || {};
   const extractedDob =
-    ext.dob || ext.date_of_birth || mrz.date_of_birth || mrz.dob || "Not Available";
+    ext.date_of_birth || ext.dob || mrz.date_of_birth || mrz.dob || "Not detected";
   const extractedExpiry =
-    ext.expiry_date || mrz.expiry_date || "Not Available";
+    ext.expiry_date || mrz.expiry_date || "Not detected";
   const extractedNationality =
-    ext.nationality || mrz.nationality || "Not Available";
+    ext.nationality || mrz.nationality || "Not detected";
+
+  // Normalize base64 heatmap so both raw base64 and data URIs render safely
+  const heatmapSrc = (() => {
+    const raw = result?.forensics?.gradcam_heatmap_base64;
+    if (!raw || raw === "Unavailable" || raw.length <= 40) return null;
+    if (raw.startsWith("data:image/") || raw.startsWith("http")) return raw;
+    return `data:image/png;base64,${raw}`;
+  })();
+
+  const biometricSummary = !faceBlob
+    ? "Skipped (no live_frame)"
+    : result?.biometrics?.is_live_match
+    ? `Matched (${((result.biometrics?.confidence_score ?? 0) * 100).toFixed(0)}%)`
+    : `Mismatch (${((result?.biometrics?.confidence_score ?? 0) * 100).toFixed(0)}%)`;
 
   return (
     <div className="app">
@@ -384,6 +453,7 @@ function App() {
 
         <nav className="navigation">
           <button
+            type="button"
             className={
               activePage === "dashboard" ? "nav-item active" : "nav-item"
             }
@@ -394,6 +464,7 @@ function App() {
           </button>
 
           <button
+            type="button"
             className={activePage === "verify" ? "nav-item active" : "nav-item"}
             onClick={() => setActivePage("verify")}
           >
@@ -402,6 +473,7 @@ function App() {
           </button>
 
           <button
+            type="button"
             className={
               activePage === "history" ? "nav-item active" : "nav-item"
             }
@@ -422,9 +494,10 @@ function App() {
           </div>
 
           <button
+            type="button"
             className="logout-btn"
             onClick={() => {
-              stopCamera();
+              resetAll();
               setIsLoggedIn(false);
               setActivePage("dashboard");
             }}
@@ -474,6 +547,7 @@ function App() {
                   forensics, and SHA-256 audit hashes.
                 </p>
                 <button
+                  type="button"
                   className="primary-btn"
                   onClick={() => setActivePage("verify")}
                 >
@@ -1073,14 +1147,7 @@ function App() {
                       >
                         <strong>3. Biometric Face Check</strong>
                         <p style={{ marginTop: "4px", color: "#475467" }}>
-                          {faceBlob
-                            ? result.biometrics?.is_live_match
-                              ? `Matched (${(
-                                  (result.biometrics?.confidence_score ?? 0) *
-                                  100
-                                ).toFixed(0)}%)`
-                              : "Face mismatch / low confidence"
-                            : "No live_frame sent in this scan"}
+                          {biometricSummary}
                         </p>
                       </div>
                     </div>
@@ -1161,6 +1228,9 @@ function App() {
                           ? "Detected ⚠️"
                           : "Clean ✓"}
                       </p>
+                      <p style={{ marginTop: "4px" }}>
+                        <strong>Biometrics:</strong> {biometricSummary}
+                      </p>
                       <p
                         style={{
                           marginTop: "8px",
@@ -1175,32 +1245,31 @@ function App() {
                     </div>
                   </div>
 
-                  {result.forensics?.gradcam_heatmap_base64 &&
-                    result.forensics.gradcam_heatmap_base64.length > 40 && (
-                      <div
+                  {heatmapSrc && (
+                    <div
+                      style={{
+                        marginTop: "16px",
+                        background: "white",
+                        padding: "14px",
+                        borderRadius: "12px",
+                        border: "1px solid #eaecf0",
+                      }}
+                    >
+                      <strong style={{ fontSize: "12px", color: "#344054" }}>
+                        Grad-CAM / Forensics Heatmap
+                      </strong>
+                      <img
+                        src={heatmapSrc}
+                        alt="Forensics Heatmap"
                         style={{
-                          marginTop: "16px",
-                          background: "white",
-                          padding: "14px",
-                          borderRadius: "12px",
-                          border: "1px solid #eaecf0",
+                          marginTop: "10px",
+                          maxHeight: "220px",
+                          borderRadius: "8px",
+                          display: "block",
                         }}
-                      >
-                        <strong style={{ fontSize: "12px", color: "#344054" }}>
-                          Grad-CAM / Forensics Heatmap
-                        </strong>
-                        <img
-                          src={result.forensics.gradcam_heatmap_base64}
-                          alt="Forensics Heatmap"
-                          style={{
-                            marginTop: "10px",
-                            maxHeight: "220px",
-                            borderRadius: "8px",
-                            display: "block",
-                          }}
-                        />
-                      </div>
-                    )}
+                      />
+                    </div>
+                  )}
 
                   <button
                     type="button"
